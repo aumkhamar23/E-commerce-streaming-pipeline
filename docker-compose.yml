@@ -1,0 +1,210 @@
+# docker-compose.yml
+#
+# This file describes every piece of infrastructure our pipeline needs and
+# lets us start all of it with one command: `docker compose up -d`.
+# Docker Compose reads this file and creates one container per "service"
+# below, all connected together on a private network so they can talk to
+# each other by service name (e.g. the "kafka" container can reach the
+# "zookeeper" container just by using the hostname "zookeeper").
+#
+# Services in this first version:
+#   - zookeeper : coordinates the Kafka broker (Kafka needs this in this
+#                 classic setup; think of it as Kafka's "admin assistant")
+#   - kafka     : the message broker. Producers publish messages ("events")
+#                 to a topic, and consumers read them back, in order.
+#   - postgres  : the database where our processed data ends up.
+#   - grafana   : the dashboard tool that visualizes what's in Postgres.
+#   - airflow-* : the daily batch job scheduler + its web UI (port 8080).
+#                 Three containers share one Airflow install: airflow-init
+#                 sets up its metadata tables and admin user once and then
+#                 exits, while airflow-webserver and airflow-scheduler run
+#                 continuously. All three point at the same DAG folder
+#                 (./airflow/dags) and the same Postgres database (a
+#                 separate "airflow" database inside our existing postgres
+#                 container -- see postgres/init.sql).
+#
+# (PySpark runs as a plain script from your host machine, not a container
+# in this compose file -- see spark/streaming_consumer.py.)
+
+# YAML anchor: every Airflow container needs the identical environment, so
+# we define it once here (x-airflow-common-env) and reuse it with `<<: *`
+# below instead of repeating it three times.
+x-airflow-common-env: &airflow-common-env
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  # Airflow's OWN metadata (not our pipeline data) -- see the CREATE
+  # DATABASE airflow line at the bottom of postgres/init.sql.
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://pipeline:pipeline_pw@postgres:5432/airflow
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false" # skip Airflow's bundled example DAGs -- keep the UI focused on ours
+  AIRFLOW__CORE__DEFAULT_TIMEZONE: utc
+  # Airflow's default gunicorn startup budget (120s) can be too tight on a
+  # laptop running Kafka + Spark + Postgres + Grafana all at once, plus the
+  # _PIP_ADDITIONAL_REQUIREMENTS install below adding to webserver startup
+  # time. Give it more room and fewer workers so it has less to spin up.
+  AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT: "300"
+  AIRFLOW__WEBSERVER__WORKERS: "2"
+  # The official Airflow image doesn't ship psycopg2 -- our DAG needs it to
+  # talk to Postgres. This env var tells the image to `pip install` it on
+  # container start. (Quick and fine for local/portfolio use; a real
+  # production setup would instead build a custom image with a pinned
+  # requirements.txt baked in, so it doesn't re-download on every restart.)
+  _PIP_ADDITIONAL_REQUIREMENTS: psycopg2-binary==2.9.9
+
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.1
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181   # port clients (like Kafka) use to talk to Zookeeper
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    healthcheck:
+      # Simple TCP check: can we open a socket to Zookeeper's port?
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/2181' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    container_name: kafka
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"       # for tools running on your host machine (our Python scripts)
+      - "29092:29092"     # for other containers on the docker network (Spark, Airflow)
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      # Kafka needs to advertise different addresses to different callers:
+      # code running on your Windows machine connects via "localhost:9092",
+      # code running in another container connects via "kafka:29092".
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"   # lets our producer create the topic on first use
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    environment:
+      POSTGRES_USER: pipeline
+      POSTGRES_PASSWORD: pipeline_pw
+      POSTGRES_DB: streaming_pipeline
+    ports:
+      # Host port 5433 (not 5432) -- this machine already has a native
+      # Windows PostgreSQL service bound to 5432, which would otherwise
+      # silently steal every connection meant for this container. Other
+      # containers still reach Postgres on the normal 5432 via the
+      # "postgres" hostname on Docker's internal network -- only scripts
+      # running directly on the host (producer.py's cousin scripts,
+      # psql, etc.) need to use 5433.
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Anything in init.sql runs automatically the FIRST time this container
+      # is created, so our tables exist before any other service needs them.
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pipeline"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: grafana
+    depends_on:
+      - postgres
+    ports:
+      - "3000:3000"     # open http://localhost:3000 in your browser
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+      # Provisioning files let Grafana auto-configure its Postgres connection
+      # and dashboard on startup, instead of us clicking through the UI.
+      - ./grafana/provisioning:/etc/grafana/provisioning
+
+  # One-shot container: creates Airflow's metadata tables (in the "airflow"
+  # database inside postgres) and an admin user, then exits. The other two
+  # Airflow containers wait for this one to finish successfully before they
+  # start, so they never race against a not-yet-initialized database.
+  airflow-init:
+    image: apache/airflow:2.9.3
+    container_name: airflow-init
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *airflow-common-env
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - airflow_logs:/opt/airflow/logs
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate
+        airflow users create \
+          --username admin --password admin \
+          --firstname Air --lastname Flow \
+          --role Admin --email admin@example.com || true
+
+  # The Airflow web UI -- open http://localhost:8080 (login admin / admin)
+  # to see DAG runs, task logs, and to manually trigger a run.
+  airflow-webserver:
+    image: apache/airflow:2.9.3
+    container_name: airflow-webserver
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *airflow-common-env
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - airflow_logs:/opt/airflow/logs
+    ports:
+      - "8080:8080"
+    command: webserver
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://localhost:8080/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # The Airflow scheduler -- the process that actually watches the clock,
+  # decides "it's time to run daily_sales_aggregation," and hands tasks off
+  # to be executed. Without this container running, DAGs just sit there
+  # even if the webserver is up.
+  airflow-scheduler:
+    image: apache/airflow:2.9.3
+    container_name: airflow-scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *airflow-common-env
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - airflow_logs:/opt/airflow/logs
+    command: scheduler
+
+volumes:
+  postgres_data:
+  grafana_data:
+  airflow_logs:

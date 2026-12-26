@@ -1,0 +1,25 @@
+# dashboards.yml
+#
+# This is the second half of Grafana provisioning. datasources/datasource.yml
+# told Grafana *where the data lives*; this file tells Grafana *where to find
+# dashboard JSON files* it should load automatically on startup, so a
+# "Sales Per Product" dashboard already exists the moment you open Grafana --
+# no manual setup required.
+
+apiVersion: 1
+
+providers:
+  - name: "Streaming Pipeline Dashboards"
+    orgId: 1
+    # '' = Grafana's root folder. Fine for a small project like this one.
+    folder: ""
+    type: file
+    # How often Grafana re-reads the JSON files in `path` below and picks up
+    # any edits, in seconds. 10s just means "basically immediately."
+    updateIntervalSeconds: 10
+    # true = if someone edits this dashboard in the Grafana UI, their
+    # changes are kept (not silently overwritten on the next reload).
+    allowUiUpdates: true
+    options:
+      # Any *.json file Grafana finds in this folder becomes a dashboard.
+      path: /etc/grafana/provisioning/dashboards/json

@@ -1,0 +1,41 @@
+# datasource.yml
+#
+# "Provisioning" means Grafana reads this file on startup and configures
+# itself automatically -- instead of us clicking through
+# Settings > Data Sources > Add data source > Postgres by hand every time
+# we tear down and rebuild the containers.
+#
+# This file tells Grafana: "there is a Postgres database at this address,
+# with these credentials -- connect to it and make it available to
+# dashboards as a data source named 'Postgres'."
+
+apiVersion: 1
+
+datasources:
+  - name: Postgres
+    # A fixed ID so dashboard JSON files (see ../dashboards/json/) can
+    # reference this exact data source instead of Grafana having to guess
+    # which one they mean.
+    uid: postgres_pipeline
+    type: postgres
+    # "proxy" = the Grafana *server* talks to Postgres directly (as opposed
+    # to "direct", where your browser would need network access to
+    # Postgres). This is the normal, secure choice.
+    access: proxy
+    # "postgres" here is the *container name* from docker-compose.yml.
+    # Grafana runs inside Docker on the same network as Postgres, so it
+    # reaches it by service name, not "localhost".
+    url: postgres:5432
+    database: streaming_pipeline
+    user: pipeline
+    # Secrets go under secureJsonData, not the plain settings above --
+    # Grafana encrypts these before storing them.
+    secureJsonData:
+      password: pipeline_pw
+    jsonData:
+      sslmode: disable
+      postgresVersion: 1600 # tells Grafana's SQL builder we're on Postgres 16
+    isDefault: true
+    # Lets us still tweak this data source by hand in the Grafana UI if
+    # needed -- it won't fight us and revert changes on every restart.
+    editable: true

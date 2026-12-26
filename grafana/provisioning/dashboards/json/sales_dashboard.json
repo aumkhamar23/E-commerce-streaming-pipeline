@@ -1,0 +1,213 @@
+{
+  "__inputs": [],
+  "__requires": [],
+  "id": null,
+  "uid": "sales-per-product",
+  "title": "Real-Time Sales Per Product",
+  "description": "Live view of gold.product_sales_running_total (updated by Spark every ~5s) plus data-quality visibility into silver.orders_rejected from the daily Airflow ETL.",
+  "tags": ["streaming-pipeline", "medallion"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "5s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Total Sales (All Products)",
+      "description": "Sum of running_total across every product -- the single top-line number for the whole store.",
+      "gridPos": { "h": 6, "w": 8, "x": 0, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "postgres_pipeline" },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT COALESCE(SUM(running_total), 0) AS \"Total Sales\" FROM gold.product_sales_running_total;",
+          "datasource": { "type": "postgres", "uid": "postgres_pipeline" }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Total Orders (All Products)",
+      "description": "Sum of total_orders across every product.",
+      "gridPos": { "h": 6, "w": 8, "x": 8, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "postgres_pipeline" },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT COALESCE(SUM(total_orders), 0) AS \"Total Orders\" FROM gold.product_sales_running_total;",
+          "datasource": { "type": "postgres", "uid": "postgres_pipeline" }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Last Updated",
+      "description": "When Spark last wrote to product_sales_running_total -- lets you eyeball whether the stream is still alive.",
+      "gridPos": { "h": 6, "w": 8, "x": 16, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "postgres_pipeline" },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT MAX(last_updated) AS \"Last Updated\" FROM gold.product_sales_running_total;",
+          "datasource": { "type": "postgres", "uid": "postgres_pipeline" }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "barchart",
+      "title": "Running Total Sales by Product",
+      "description": "One bar per product, height = sum(amount) so far. This is the panel that visibly grows while the producer + Spark job are running.",
+      "gridPos": { "h": 11, "w": 24, "x": 0, "y": 6 },
+      "datasource": { "type": "postgres", "uid": "postgres_pipeline" },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT product, running_total AS \"Running Total\" FROM gold.product_sales_running_total ORDER BY running_total DESC;",
+          "datasource": { "type": "postgres", "uid": "postgres_pipeline" }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "xTickLabelRotation": 0,
+        "showValue": "always",
+        "legend": { "showLegend": false }
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Sales Detail by Product",
+      "description": "Raw view of the whole product_sales_running_total table -- useful for double-checking the numbers behind the chart above.",
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 17 },
+      "datasource": { "type": "postgres", "uid": "postgres_pipeline" },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT product AS \"Product\", total_orders AS \"Orders\", running_total AS \"Running Total\", last_updated AS \"Last Updated\" FROM gold.product_sales_running_total ORDER BY running_total DESC;",
+          "datasource": { "type": "postgres", "uid": "postgres_pipeline" }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Running Total" },
+            "properties": [{ "id": "unit", "value": "currencyUSD" }]
+          }
+        ]
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Rejected Orders (Data Quality)",
+      "description": "Total rows quarantined by the daily Airflow ETL's validation step (silver.orders_rejected) -- bad data made visible, not silently dropped.",
+      "gridPos": { "h": 6, "w": 8, "x": 0, "y": 26 },
+      "datasource": { "type": "postgres", "uid": "postgres_pipeline" },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT COUNT(*) AS \"Rejected Orders\" FROM silver.orders_rejected;",
+          "datasource": { "type": "postgres", "uid": "postgres_pipeline" }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1 },
+              { "color": "red", "value": 50 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Rejection Reasons Breakdown",
+      "description": "Why the ETL's validation step quarantined rows, grouped by reason -- the same data-quality logic documented in airflow/dags/daily_sales_aggregation_dag.py.",
+      "gridPos": { "h": 8, "w": 16, "x": 8, "y": 26 },
+      "datasource": { "type": "postgres", "uid": "postgres_pipeline" },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawSql": "SELECT rejection_reason AS \"Reason\", COUNT(*) AS \"Count\", MAX(rejected_at) AS \"Last Seen\" FROM silver.orders_rejected GROUP BY rejection_reason ORDER BY COUNT(*) DESC;",
+          "datasource": { "type": "postgres", "uid": "postgres_pipeline" }
+        }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "options": {}
+    }
+  ]
+}
